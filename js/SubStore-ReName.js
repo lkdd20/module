@@ -1,8 +1,8 @@
 /**
  * =============================================================================
  * 脚本名称：Sub-Store 节点重命名脚本 (SubStore-ReName.js)
- * 版本：4.8.0
- * 更新日期：2026-11-30
+ * 版本：4.8.2
+ * 更新日期：2026-12-10
  *
  * 适用环境：Sub-Store 脚本操作（包括通过 Surge 模块运行的 Sub-Store）。
  *
@@ -42,7 +42,7 @@
  * - jdqc=1：按 server + port + type 去重。
  * - jdqcyg=1：同 server 仅保留一个，按协议优先级选择。
  * - jjdqc=1：仅去重，其他参数均不执行。
- * - flag=1：节点名最前添加国旗。
+ * - flag=1：添加国旗；有 name 时放在机场名之后（机场名 旗帜 地区名），无 name 时放在节点名最前。
  * - blockquic=on|off：写入 block-quic 值；不传则删除该字段。
  * - srv=0：关闭 server 主机名推断，只按节点名判地区（默认开启）。
  * - geo=1：节点名和 server 都判不出地区时，用 MMDB（GeoLite2）按 IP 兜底。
@@ -1169,11 +1169,15 @@ function operator(pro) {
 
     let finalName = parts.join(FGF);
 
-    if (FNAME) {
+    if (FNAME && flag) {
+      finalName = `${FNAME}${FGF}${flag}${FGF}${finalName}`;
+    } else if (FNAME) {
       finalName = `${FNAME}${FGF}${finalName}`;
+    } else if (flag) {
+      finalName = `${flag}${FGF}${finalName}`;
     }
 
-    node.name = flag ? `${flag}${finalName ? FGF : ""}${finalName}` : finalName;
+    node.name = finalName;
   });
 
   proxies = proxies.filter((node) => node.name !== null);
