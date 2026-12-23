@@ -277,7 +277,7 @@ scriptings:
 - http_response:
     name: youtube.chip.custom
     match: ^https:\/\/youtubei\.googleapis\.com\/youtubei\/v1\/(?:browse|guide)(?:\?.*)?$
-    script_url: https://raw.githubusercontent.com/IBL3ND/js/refs/heads/main/youtube-chip.js
+    script_url: https://raw.githubusercontent.com/lkdd20/module/main/js/youtube-chip.js
     env:
       _compat.$argument: '{"subs":{"hide":{{{chipSubsHide}}},"text":"{{{chipSubsText}}}"},"music":{"hide":{{{chipMusicHide}}},"text":"{{{chipMusicText}}}"},"live":{"hide":{{{chipLiveHide}}},"text":"{{{chipLiveText}}}"},"podcast":{"hide":{{{chipPodcastHide}}},"text":"{{{chipPodcastText}}}"},"more":{"hide":{{{chipMoreHide}}},"text":"{{{chipMoreText}}}"}}'
     max_size: -1
