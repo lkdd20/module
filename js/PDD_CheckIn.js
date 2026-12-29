@@ -3,6 +3,7 @@
 原脚本：ZenmoFeiShi/Qx pdddk.js v1.2.0（Quantumult X，2026-12-21 更新），逻辑保持不变，仅换 Egern 平台层：
 $prefs -> ctx.storage，$notify -> ctx.notify，$task.fetch -> ctx.http，$request/$done -> ctx.request/return。
 v1.2.0 新增：百亿补贴消费券点亮（打卡后自动做浏览任务点亮），抓 CK 时多抓 ETag 与消费券页入口参数。
+v1.2.1（iBL3ND 改进）：Cookie 里的新 token 同步保存、服务端 Set-Cookie 轮换自动保存、每 6 小时保活一次防闲置失效、获取CK 开关须保持开启。
 用法：导入模块后打开拼多多 App 进百亿补贴会员打卡页一次自动抓 CK，再进一次百亿补贴消费券页抓点亮入口参数；每天按模块设置时间自动打卡+点亮。
 */
 let PDD_CTX = null;
@@ -145,10 +146,11 @@ function pddCaptureRequest(req) {
             st.cookies.PDDAccessToken = hdrToken;
             dirty = true;
         }
-    } else if (!oldToken && web.PDDAccessToken) {
+    } else if (web.PDDAccessToken && web.PDDAccessToken !== oldToken) {
         st.token = web.PDDAccessToken;
         dirty = true;
     }
+    if (st.token && st.token !== oldToken) st.tokenAt = Date.now();
 
     const uidMatch = url.match(/[?&]pdduid=(\d+)/);
     const uidCandidate = (uidMatch && uidMatch[1] !== "0" ? uidMatch[1] : "") || (web.pdd_user_id && web.pdd_user_id !== "0" ? web.pdd_user_id : "");
@@ -164,6 +166,7 @@ function pddCaptureRequest(req) {
     const anti = pddHeader(headers, "anti-token").trim();
     if (anti && anti.length >= 20 && anti !== st.antiToken) {
         st.antiToken = anti;
+        st.antiTokenAt = Date.now();
         dirty = true;
     }
 
@@ -236,6 +239,36 @@ function pddEtagOf(st) {
     return st.etag || (st.cookies && (st.cookies.ETag || st.cookies.etag)) || "";
 }
 
+
+function pddCaptureSetCookie(st, res) {
+    try {
+        const hdrs = res && res.headers;
+        if (!hdrs) return;
+        let list = [];
+        if (typeof hdrs.getAll === "function") list = hdrs.getAll("set-cookie") || [];
+        else if (hdrs["set-cookie"]) list = [].concat(hdrs["set-cookie"]);
+        if (!list.length) return;
+        if (!st.cookies || typeof st.cookies !== "object") st.cookies = {};
+        let changed = false;
+        list.forEach(line => {
+            const first = String(line || "").split(";")[0];
+            const idx = first.indexOf("=");
+            if (idx <= 0) return;
+            const k = first.slice(0, idx).trim();
+            const v = first.slice(idx + 1).trim();
+            if (!k || !v || v === "deleted") return;
+            if (st.cookies[k] !== v) { st.cookies[k] = v; changed = true; }
+            if (k === "PDDAccessToken" && v !== st.token) {
+                st.token = v;
+                st.tokenAt = Date.now();
+                changed = true;
+                pddLog("服务端轮换了 PDDAccessToken，已保存新 token");
+            }
+        });
+        if (changed) pddSave(st);
+    } catch (e) {}
+}
+
 function pddPost(st, path, payload) {
     const url = PDD_API_BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "pdduid=" + encodeURIComponent(st.uid || "0");
     const headers = {
@@ -268,6 +301,7 @@ function pddPost(st, path, payload) {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            pddCaptureSetCookie(st, res);
             let json = null;
             try { json = await res.json(); } catch (e) { json = null; }
             resolve({ status: res && res.status, json: json, body: json ? JSON.stringify(json).slice(0, 500) : "" });
@@ -518,6 +552,7 @@ function pddFetchPage(url, st) {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            pddCaptureSetCookie(st, res);
             let text = "";
             try { text = await res.text(); } catch (e) { text = ""; }
             resolve({ status: res && res.status, body: text || "" });
@@ -814,6 +849,29 @@ function pddToday() {
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
+
+async function pddKeepAlive() {
+    const st = pddLoad();
+    if (!st.token || !st.uid) return;
+    try {
+        const res = await pddPost(st, "/brand-burberry/bybt_point/index", { access_from: "home", isPostRisk: true });
+        if (pddIsAuthFail(res.json)) {
+            pddLog("保活发现 CK 已失效，错误码=" + pddRespCode(res.json));
+            if (!st.authFailNotifiedAt || Date.now() - st.authFailNotifiedAt > 86400000) {
+                st.authFailNotifiedAt = Date.now();
+                pddSave(st);
+                pddNotify("拼多多 CK 已失效", "请打开拼多多 App 一次，自动捕获新的 CK（获取CK 开关保持开启）");
+            }
+            return;
+        }
+        st.lastKeepAliveAt = Date.now();
+        pddSave(st);
+        pddLog("保活成功，token 年龄=" + (st.tokenAt ? Math.round((Date.now() - st.tokenAt) / 3600000) + " 小时" : "未知"));
+    } catch (e) {
+        pddLog("保活请求失败：" + pddError(e));
+    }
+}
+
 export default async function (ctx) {
     const safeCtx = ctx || {};
     PDD_CTX = safeCtx;
@@ -825,6 +883,10 @@ export default async function (ctx) {
         } catch (e) {
             pddLog("hook 异常：" + pddError(e));
         }
+        return {};
+    }
+    if (String(env.PDD_KEEPALIVE) === "true") {
+        await pddKeepAlive();
         return {};
     }
     if (String(env.PDD_SIGN) === "false" && String(env.PDD_LIGHT) === "false") return {};
